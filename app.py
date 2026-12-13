@@ -3,55 +3,143 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from analysis import build_tables, train_model
+
 st.set_page_config(page_title="Daikibo Downtime Analysis", layout="wide")
 st.title("Daikibo Downtime Analysis")
 st.caption("Each unhealthy message counts as 10 minutes of potential downtime.")
 
 
 @st.cache_data
-def summarise_json(raw: bytes) -> pd.DataFrame:
-    df = pd.json_normalize(json.loads(raw))
-    df = df.rename(columns={
-        "deviceType": "Device Type",
-        "location.factory": "Factory",
-        "data.status": "Status",
-    })
-    df["Unhealthy"] = (df["Status"].str.lower() == "unhealthy") * 10
+def tables_from_json(raw: bytes):
+    return build_tables(pd.json_normalize(json.loads(raw)))
+
+
+@st.cache_data
+def tables_from_csv():
     return (
-        df.groupby(["Factory", "Device Type"], as_index=False)
-        .agg(Messages=("Status", "size"), Unhealthy=("Unhealthy", "sum"))
+        pd.read_csv("device_summary.csv"),
+        pd.read_csv("temp_summary.csv"),
+        pd.read_csv("trend_summary.csv", parse_dates=["Hour"]),
     )
+
+
+@st.cache_resource
+def get_model(temps):
+    return train_model(temps)
 
 
 uploaded = st.file_uploader("Upload your own telemetry JSON (optional)", type="json")
 if uploaded is not None:
-    data = summarise_json(uploaded.read())
+    devices, temps, trend = tables_from_json(uploaded.read())
     st.success("Showing your uploaded file.")
 else:
     try:
-        data = pd.read_csv("demo_summary.csv")
+        devices, temps, trend = tables_from_csv()
         st.info("Showing the Daikibo demo data. Upload your own telemetry JSON above to analyse it.")
     except FileNotFoundError:
         st.warning("Upload a telemetry JSON file to begin.")
         st.stop()
 
-by_factory = data.groupby("Factory", as_index=False)["Unhealthy"].sum().sort_values("Unhealthy", ascending=False)
+devices["Downtime_Min"] = devices["Unhealthy_Msgs"] * 10
+by_factory = (
+    devices.groupby("Factory", as_index=False)["Downtime_Min"].sum().sort_values("Downtime_Min", ascending=False)
+)
 worst = by_factory.iloc[0]
 
 c1, c2, c3 = st.columns(3)
-c1.metric("Total messages", f"{int(data['Messages'].sum()):,}")
-c2.metric("Total downtime (min)", f"{int(data['Unhealthy'].sum()):,}")
-c3.metric("Worst factory", worst["Factory"], f"{int(worst['Unhealthy']):,} min")
+c1.metric("Total messages", f"{int(devices['Messages'].sum()):,}")
+c2.metric("Total downtime (min)", f"{int(devices['Downtime_Min'].sum()):,}")
+c3.metric("Worst factory", worst["Factory"], f"{int(worst['Downtime_Min']):,} min")
 
-left, right = st.columns(2)
+tab1, tab2, tab3, tab4 = st.tabs(["Overview", "Trends and temperature", "Risk and prediction", "Cost"])
 
-with left:
-    st.subheader("Down Time per Factory")
-    st.plotly_chart(px.bar(by_factory, x="Factory", y="Unhealthy"), use_container_width=True)
+# ---------- Overview ----------
+with tab1:
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Down Time per Factory")
+        st.plotly_chart(px.bar(by_factory, x="Factory", y="Downtime_Min"), use_container_width=True)
+    with right:
+        choice = st.selectbox("Filter by factory", ["All factories"] + by_factory["Factory"].tolist())
+        sub = devices if choice == "All factories" else devices[devices["Factory"] == choice]
+        by_device = (
+            sub.groupby("Device Type", as_index=False)["Downtime_Min"].sum().sort_values("Downtime_Min", ascending=False)
+        )
+        st.subheader(f"Down Time per Device Type ({choice})")
+        st.plotly_chart(px.bar(by_device, x="Device Type", y="Downtime_Min"), use_container_width=True)
 
-with right:
-    choice = st.selectbox("Filter by factory", ["All factories"] + by_factory["Factory"].tolist())
-    sub = data if choice == "All factories" else data[data["Factory"] == choice]
-    by_device = sub.groupby("Device Type", as_index=False)["Unhealthy"].sum().sort_values("Unhealthy", ascending=False)
-    st.subheader(f"Down Time per Device Type ({choice})")
-    st.plotly_chart(px.bar(by_device, x="Device Type", y="Unhealthy"), use_container_width=True)
+# ---------- Trends and temperature ----------
+with tab2:
+    st.subheader("Downtime over time")
+    step = st.radio("View by", ["Daily", "Hourly"], horizontal=True)
+    t = trend.copy()
+    if step == "Daily":
+        t = t.groupby(["Factory", pd.Grouper(key="Hour", freq="D")])[["Unhealthy_Msgs"]].sum().reset_index()
+    t["Downtime_Min"] = t["Unhealthy_Msgs"] * 10
+    st.plotly_chart(
+        px.line(t, x="Hour", y="Downtime_Min", color="Factory", labels={"Hour": "Time"}),
+        use_container_width=True,
+    )
+
+    st.subheader("At what temperature do machines fail?")
+    kind = st.selectbox("Device type", ["All"] + sorted(temps["Device Type"].unique().tolist()))
+    tt = temps if kind == "All" else temps[temps["Device Type"] == kind]
+    tt = tt.groupby("Temp_Bucket", as_index=False)[["Messages", "Unhealthy_Msgs"]].sum()
+    tt["Unhealthy_Rate_%"] = tt["Unhealthy_Msgs"] / tt["Messages"] * 100
+    st.plotly_chart(
+        px.line(
+            tt, x="Temp_Bucket", y="Unhealthy_Rate_%", markers=True,
+            labels={"Temp_Bucket": "Temperature (deg C, 5-degree bins)", "Unhealthy_Rate_%": "Unhealthy messages (%)"},
+        ),
+        use_container_width=True,
+    )
+
+# ---------- Risk and prediction ----------
+with tab3:
+    st.subheader("Top 10 riskiest machines")
+    top = devices.sort_values("Downtime_Min", ascending=False).head(10).copy()
+    top["Machine"] = top["Device Type"] + " (" + top["Device ID"].astype(str).str[:6] + ")"
+    top["Unhealthy_Rate_%"] = (top["Unhealthy_Msgs"] / top["Messages"] * 100).round(1)
+    st.plotly_chart(
+        px.bar(top.sort_values("Downtime_Min"), x="Downtime_Min", y="Machine", color="Factory", orientation="h"),
+        use_container_width=True,
+    )
+    st.dataframe(
+        top[["Machine", "Factory", "Downtime_Min", "Unhealthy_Rate_%"]],
+        use_container_width=True, hide_index=True,
+    )
+
+    st.subheader("Failure risk predictor (machine learning)")
+    model = get_model(temps)
+    if model is None:
+        st.warning("Not enough healthy and unhealthy data to train a model.")
+    else:
+        st.caption(
+            "A gradient-boosting model learned how device type and temperature relate to unhealthy status."
+            + (f" Hold-out ROC AUC: {model['auc']:.2f}." if model["auc"] is not None else "")
+        )
+        p1, p2 = st.columns(2)
+        dtype = p1.selectbox("Device type to test", model["types"], key="predict_type")
+        tmin = float(temps["Temp_Bucket"].min())
+        tmax = float(temps["Temp_Bucket"].max() + 5)
+        temp = p2.slider("Temperature (deg C)", tmin, tmax, (tmin + tmax) / 2)
+        prob = float(model["predict"](dtype, [temp])[0])
+        st.metric("Predicted chance of an unhealthy message", f"{prob:.1%}")
+
+        grid = pd.Series(range(int(tmin), int(tmax) + 1), dtype=float)
+        curve = pd.DataFrame({"Temperature": grid, "Risk": model["predict"](dtype, grid.values)})
+        st.plotly_chart(
+            px.line(curve, x="Temperature", y="Risk", labels={"Risk": "Predicted unhealthy probability"}),
+            use_container_width=True,
+        )
+
+# ---------- Cost ----------
+with tab4:
+    st.subheader("Downtime cost estimate")
+    cost = st.number_input("Cost of one hour of downtime (Rs.)", min_value=0, value=50000, step=5000)
+    cf = by_factory.copy()
+    cf["Hours"] = cf["Downtime_Min"] / 60
+    cf["Estimated_Loss_Rs"] = (cf["Hours"] * cost).round(0)
+    st.metric("Total estimated loss (Rs.)", f"{int(cf['Estimated_Loss_Rs'].sum()):,}")
+    st.plotly_chart(px.bar(cf, x="Factory", y="Estimated_Loss_Rs"), use_container_width=True)

@@ -1,0 +1,19 @@
+Device Type,Temp_Bucket,Messages,Unhealthy_Msgs
+AirWrench,20,7283,0
+AirWrench,25,10573,0
+CNC,20,7119,0
+CNC,25,10737,1
+ConveyorBelt,20,7132,1
+ConveyorBelt,25,10724,0
+Furnace,20,7121,1
+Furnace,25,10735,1
+HeavyDutyDrill,20,7310,2
+HeavyDutyDrill,25,10546,5
+LaserCutter,20,7156,19
+LaserCutter,25,10700,24
+LaserWelder,20,7224,23
+LaserWelder,25,10632,25
+MetalPress,20,7207,0
+MetalPress,25,10649,0
+SpotWelder,20,7106,1
+SpotWelder,25,10750,0
