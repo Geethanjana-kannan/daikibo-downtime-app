@@ -7,7 +7,7 @@ Interactive dashboard that analyses factory telemetry data to find which factory
 ## Features
 - **Overview:** downtime per factory and per device type, with a factory filter
 - **Trends and temperature:** downtime over time (daily or hourly) and the temperature at which machines start failing
-- **Risk and prediction:** top 10 riskiest machines, plus a machine-learning model (gradient boosting) that predicts the chance of an unhealthy message from device type and temperature
+- **Risk and prediction:** top 10 riskiest machines, plus an exploratory machine-learning model (Logistic Regression) that estimates the probability of an unhealthy message based on device type and temperature. that predicts the chance of an unhealthy message from device type and temperature
 - **Cost:** estimated financial loss from downtime, based on a cost per hour you enter
 - Upload your own telemetry JSON to analyse it
 
