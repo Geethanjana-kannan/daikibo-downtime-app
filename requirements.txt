@@ -1,4 +1,6 @@
-pandas
 streamlit
-plotly
+pandas
+numpy
+matplotlib
 scikit-learn
+plotly
